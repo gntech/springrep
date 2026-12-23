@@ -4,7 +4,7 @@ use super::{Facts, Glue, Imprinted, Op, apart_groups, boolean_in, gathered};
 use crate::{
     Result,
     ctx::{Ctx, Stage},
-    topo::Brep,
+    topo::{Brep, FaceId},
 };
 
 /// [`crate::boolean::union`], under `ctx`.
@@ -26,6 +26,12 @@ pub fn intersection(ctx: &Ctx, a: &Brep, b: &Brep) -> Result<Brep> {
 /// faces and sewing each part back together.
 pub fn imprint(ctx: &Ctx, parts: &[&Brep], glue: Glue) -> Result<Imprinted> {
     ctx.finish(super::imprint::imprint_in(ctx, parts, glue))
+}
+
+/// [`crate::boolean::split_faces`], under `ctx`. Reports intersecting the faces with the tool and
+/// cutting them, for each solid that has some of them.
+pub fn split_faces(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<Brep> {
+    ctx.finish(super::split_faces::split_faces_in(ctx, s, faces, tool))
 }
 
 /// [`crate::boolean::boolean`], under `ctx`. It reports

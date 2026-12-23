@@ -1,6 +1,6 @@
 //! The functions of [`crate::ctx::boolean`]: the booleans, with a [`Ctx`] first.
 
-use super::{Facts, Glue, Imprinted, Op, apart_groups, boolean_in, gathered};
+use super::{Facts, Glue, Imprinted, Op, SplitFaces, apart_groups, boolean_in, gathered};
 use crate::{
     Result,
     ctx::{Ctx, Stage},
@@ -30,7 +30,7 @@ pub fn imprint(ctx: &Ctx, parts: &[&Brep], glue: Glue) -> Result<Imprinted> {
 
 /// [`crate::boolean::split_faces`], under `ctx`. Reports intersecting the faces with the tool and
 /// cutting them, for each solid that has some of them.
-pub fn split_faces(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<Brep> {
+pub fn split_faces(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<SplitFaces> {
     ctx.finish(super::split_faces::split_faces_in(ctx, s, faces, tool))
 }
 

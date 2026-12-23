@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use super::{
     BaseKind, Trim, Work, copy_solids,
     sew::{self, OutFace, PieceGeom, SolidPlan},
-    simplify, snap, solids_of, twins,
+    simplify, snap, twins,
 };
 use crate::{
     Error, Result, check,
@@ -19,25 +19,42 @@ use crate::{
     topo::{Brep, FaceId},
 };
 
+/// A solid with some of its faces cut.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SplitFaces {
+    /// The solid, with every piece of each cut face.
+    pub body: Brep,
+    /// `sources[j]` is the input face that face `j` of `body` is, or is a piece of.
+    pub sources: Vec<FaceId>,
+}
+
 /// `s` with each of `faces` cut where the faces of `tool`, a sheet or a solid, meet it along a
 /// curve. The result is the same solid with more faces: every piece of a cut face lies on its
-/// surface and carries its names. Faces not listed are not cut, even where the tool crosses them,
-/// though an edge one shares with a cut face is split where a cut ends on it.
+/// surface and carries its names, and [`SplitFaces::sources`] tells which face it came from. Faces
+/// not listed are not cut, even where the tool crosses them, though an edge one shares with a cut
+/// face is split where a cut ends on it.
 ///
 /// Only curves that divide a face cut it. A curve that ends inside the face, or that joins two of
-/// its boundaries and leaves it in one piece, does nothing. A face closed round an axis is not
-/// divided at its seam: a cut across the seam gives the pieces the cut alone bounds.
+/// its boundaries and leaves it in one piece, does nothing. A listed face that the tool misses, or
+/// does not divide, is left whole and appears once in the sources. A face closed round an axis is
+/// not divided at its seam: a cut across the seam gives the pieces the cut alone bounds.
 ///
-/// Faces of `tool` may meet each other only along edges they share, as those of a checked sheet
-/// or solid do: sheets that cross each other are given one after the other. A tool that is no
-/// checked sheet is [`Error::InvalidInput`].
+/// Faces of `tool` may meet each other only along edges they share, as those of a checked sheet or
+/// solid do: sheets that cross each other are given one after the other. A tool that is no checked
+/// sheet is [`Error::InvalidInput`].
 ///
 /// A tool that divides none of the faces is [`Error::InvalidInput`], as is a face of no solid.
-pub fn split_faces(s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<Brep> {
+pub fn split_faces(s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<SplitFaces> {
     twins::split_faces(&Ctx::NONE, s, faces, tool)
 }
 
-pub(super) fn split_faces_in(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<Brep> {
+pub(super) fn split_faces_in(
+    ctx: &Ctx,
+    s: &Brep,
+    faces: &[FaceId],
+    tool: &Brep,
+) -> Result<SplitFaces> {
     ctx.poll()?;
     // Where two faces of the tool cross, their cuts would cross with no vertex there. Sheets
     // gathered in one arena can; those of a solid cannot.
@@ -49,26 +66,32 @@ pub(super) fn split_faces_in(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep)
     }
     let listed: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut found = 0;
-    let mut out = Brep::new();
+    let mut body = Brep::new();
+    let mut sources = Vec::new();
     let mut cut = false;
     for solid in s.solid_ids() {
         let own: Vec<FaceId> = (s.solid_faces(solid).into_iter())
             .filter(|f| listed.contains(f))
             .collect();
-        if own.is_empty() {
-            out.append(&solids_of(s, &[solid]));
-            continue;
-        }
         found += own.len();
         let (one, _, copies, _) = copy_solids(s, &[solid]);
+        let mut from: Vec<(FaceId, FaceId)> = copies.iter().map(|(&f, &c)| (c, f)).collect();
+        from.sort_unstable();
         let own: Vec<FaceId> = own.iter().map(|f| copies[f]).collect();
-        match divided(ctx, &one, &own, tool)? {
+        let split = if own.is_empty() {
+            None
+        } else {
+            divided(ctx, &one, &own, tool)?
+        };
+        match split {
             Some(b) => {
                 cut = true;
-                out.append(&b);
+                sources.extend(b.sources.iter().map(|c| from[c.index()].1));
+                body.append(&b.body);
             }
             None => {
-                out.append(&one);
+                sources.extend(from.iter().map(|&(_, f)| f));
+                body.append(&one);
             }
         }
     }
@@ -78,11 +101,11 @@ pub(super) fn split_faces_in(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep)
     if !cut {
         return invalid("the tool divides none of the faces to split");
     }
-    Ok(out)
+    Ok(SplitFaces { body, sources })
 }
 
 /// The one solid of `s` with `faces` divided by `tool`; `None` where it divides none of them.
-fn divided(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<Option<Brep>> {
+fn divided(ctx: &Ctx, s: &Brep, faces: &[FaceId], tool: &Brep) -> Result<Option<SplitFaces>> {
     // Snapping keeps a solid valid; it has no such test for a sheet.
     let snapped = (tool.solid_ids().next().is_some())
         .then(|| snap::snapped(s, tool, snap::Reach::Exact))
@@ -116,7 +139,7 @@ impl Work<'_> {
     }
 
     /// The first input sewn from its faces, those of `faces` that are divided in their pieces.
-    fn divide(&mut self, faces: &[FaceId]) -> Result<Option<Brep>> {
+    fn divide(&mut self, faces: &[FaceId]) -> Result<Option<SplitFaces>> {
         let ctx = self.ctx;
         let b = self.breps[0];
         let cuts = self.face_cuts();
@@ -142,6 +165,7 @@ impl Work<'_> {
             pieces.insert(*f, self.face_pieces(fi, cuts, &members, &mut geoms)?);
         }
         let mut out: Vec<OutFace> = Vec::new();
+        let mut sources: Vec<FaceId> = Vec::new();
         let mut plan: Vec<SolidPlan> = Vec::new();
         for s in b.solid_ids() {
             let mut sheets = Vec::new();
@@ -152,6 +176,7 @@ impl Work<'_> {
                         Some(p) => out.extend(p),
                         None => out.push(self.whole_face(f)?),
                     }
+                    sources.resize(out.len(), f);
                 }
                 sheets.push((first..out.len()).collect());
             }
@@ -162,11 +187,11 @@ impl Work<'_> {
         let (mut b, _) = sew::build(&out, &plan, &self.pool, &self.vtol, &geoms, true);
         b.pair_radial();
         // A seam no piece keeps leaves its ends on the edges it ran between.
-        let b = simplify::merge_edges(b);
+        let body = simplify::merge_edges(b);
         ctx.poll()?;
-        let issues = check::check_in(ctx, &b)?;
+        let issues = check::check_in(ctx, &body)?;
         if issues.is_empty() {
-            Ok(Some(b))
+            Ok(Some(SplitFaces { body, sources }))
         } else {
             Err(Error::InvalidResult(
                 issues.into_iter().map(|i| i.to_string()).collect(),

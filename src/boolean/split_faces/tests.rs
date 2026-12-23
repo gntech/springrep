@@ -81,7 +81,7 @@ fn face_at(s: &Brep, p: Point3) -> FaceId {
 /// pieces of that face of the areas `want`, least first, and every other face as many as before.
 fn split_at(s: &Brep, p: Point3, tool: &Brep, want: &[f64]) -> Brep {
     let f = face_at(s, p);
-    let out = split_faces(s, &[f], tool).unwrap();
+    let out = split(s, &[f], tool);
     assert!(check::check(&out).is_empty());
     close(measure::volume(&out), measure::volume(s));
     close(measure::area(&out), measure::area(s));
@@ -92,6 +92,33 @@ fn split_at(s: &Brep, p: Point3, tool: &Brep, want: &[f64]) -> Brep {
     }
     assert_eq!(out.face_count(), s.face_count() + want.len() - 1);
     out
+}
+
+/// The body of `faces` of `s` split by `tool`, its sources checked: one for each face, of the same
+/// surface, side and names, whose pieces' areas sum to its own; every input face has some, and
+/// each one not listed has one.
+fn split(s: &Brep, faces: &[FaceId], tool: &Brep) -> Brep {
+    let SplitFaces { body, sources } = split_faces(s, faces, tool).unwrap();
+    assert_eq!(sources.len(), body.face_count());
+    let mut sums = vec![(0, 0.0); s.face_count()];
+    for (f, from) in body.face_ids().zip(&sources) {
+        let (piece, whole) = (body.face(f), s.face(*from));
+        assert_eq!(piece.surface, whole.surface);
+        assert_eq!(
+            (piece.reversed, &piece.names),
+            (whole.reversed, &whole.names)
+        );
+        let sum = &mut sums[from.index()];
+        *sum = (sum.0 + 1, sum.1 + measure::face_area(&body, f));
+    }
+    for (f, (count, area)) in s.face_ids().zip(sums) {
+        assert!(
+            count == 1 || count > 1 && faces.contains(&f),
+            "{f:?}: {count}"
+        );
+        close(area, measure::face_area(s, f));
+    }
+    body
 }
 
 fn refused(s: &Brep, faces: &[FaceId], tool: &Brep) {
@@ -144,11 +171,11 @@ fn a_face_not_listed_is_left_whole() {
         face_at(&s, v3(1.0, 0.0, 5.0)),
     );
     let names = &s.face(front).names;
-    let out = split_faces(&s, &[top], &tool).unwrap();
+    let out = split(&s, &[top], &tool);
     assert_eq!((out.face_count(), areas(&out, names).len()), (7, 1));
     close(areas(&out, names)[0], 400.0);
     // Listed too, it is cut as well. A face named twice is one face.
-    let out = split_faces(&s, &[top, front, top], &tool).unwrap();
+    let out = split(&s, &[top, front, top], &tool);
     assert!(check::check(&out).is_empty());
     assert_eq!((out.face_count(), counts(&out)), (8, (11, 17)));
     assert_eq!(areas(&out, names).len(), 2);
@@ -307,7 +334,7 @@ fn a_ball_is_cut_into_caps_wherever_its_seam_and_poles_are() {
     for n in ways {
         for h in [0.0, 2.0, 4.5] {
             let n = n.unit().unwrap();
-            let out = split_faces(&s, &[f], &plane(n * h, n)).unwrap();
+            let out = split(&s, &[f], &plane(n * h, n));
             assert!(check::check(&out).is_empty());
             close(measure::volume(&out), 500.0 * PI / 3.0);
             let got = areas(&out, &s.face(f).names);
@@ -327,7 +354,7 @@ fn a_cone_is_cut_through_its_apex_and_round() {
         let f = (s.face_ids())
             .find(|&f| matches!(s.face(f).surface, Surface::Cone(_)))
             .unwrap();
-        let out = split_faces(&s, &[f], &plane(Vec3::ZERO, n)).unwrap();
+        let out = split(&s, &[f], &plane(Vec3::ZERO, n));
         assert!(check::check(&out).is_empty(), "{n:?}");
         let got = areas(&out, &s.face(f).names);
         assert_eq!(got.len(), 2);
@@ -337,7 +364,7 @@ fn a_cone_is_cut_through_its_apex_and_round() {
     let f = (s.face_ids())
         .find(|&f| matches!(s.face(f).surface, Surface::Cone(_)))
         .unwrap();
-    let out = split_faces(&s, &[f], &plane(q, Vec3::Z)).unwrap();
+    let out = split(&s, &[f], &plane(q, Vec3::Z));
     assert!(check::check(&out).is_empty());
     let got = areas(&out, &s.face(f).names);
     assert_eq!(got.len(), 2);
@@ -357,7 +384,7 @@ fn a_torus_is_cut_both_ways_round() {
         plane(Vec3::ZERO, Vec3::Z),
     ];
     for tool in cases {
-        let out = split_faces(&s, &[f], &tool).unwrap();
+        let out = split(&s, &[f], &tool);
         assert!(check::check(&out).is_empty());
         let got = areas(&out, &s.face(f).names);
         assert_eq!(got.len(), 2);
@@ -370,7 +397,7 @@ fn a_torus_is_cut_both_ways_round() {
         TAU * (10.0 + 6.0 / PI) * PI * 3.0,
     ];
     let tube = cylinder(&at(v3(0.0, 0.0, -9.0), Vec3::Z, Vec3::X), 10.0, 18.0, "t").unwrap();
-    let out = split_faces(&s, &[f], &tube).unwrap();
+    let out = split(&s, &[f], &tube);
     assert!(check::check(&out).is_empty());
     let got = areas(&out, &s.face(f).names);
     assert_eq!(got.len(), 2);
@@ -412,7 +439,7 @@ fn a_spline_wall_is_cut_through() {
         (plane(v3(0.0, 0.0, 7.0), Vec3::Z), 24.0 * PI),
         (plane(Vec3::ZERO, v3(0.3, 1.0, 0.0)), 40.0 * PI),
     ] {
-        let out = split_faces(&s, &[wall], &tool).unwrap();
+        let out = split(&s, &[wall], &tool);
         assert!(check::check(&out).is_empty());
         let got = areas(&out, &s.face(wall).names);
         assert_eq!(got.len(), 2);
@@ -432,7 +459,7 @@ fn a_split_solid_splits_again_and_goes_through_a_boolean() {
     // Both halves of the top crossed by y = 10, one listed.
     let across = plane(v3(0.0, 10.0, 0.0), Vec3::Y);
     let f = face_at(&once, v3(1.0, 1.0, 10.0));
-    let twice = split_faces(&once, &[f], &across).unwrap();
+    let twice = split(&once, &[f], &across);
     assert!(check::check(&twice).is_empty());
     let got = areas(&twice, &once.face(f).names);
     assert_eq!(got.len(), 3);
@@ -460,7 +487,7 @@ fn solids_and_voids_keep_their_places() {
     let roof = face_at(&s, v3(4.0, 1.0, 2.0));
     let top = face_at(&s, v3(22.0, 1.0, 5.0));
     for (faces, count) in [(vec![roof], 19), (vec![top], 19), (vec![top, roof], 20)] {
-        let out = split_faces(&s, &faces, &tool).unwrap();
+        let out = split(&s, &faces, &tool);
         assert!(check::check(&out).is_empty());
         assert_eq!(out.face_count(), count);
         let shells: Vec<_> = (out.solid_ids())
@@ -476,7 +503,7 @@ fn faces_away_from_the_cut_keep_their_memos() {
     let s = slab();
     let top = face_at(&s, v3(1.0, 1.0, 10.0));
     let bottom = face_at(&s, v3(1.0, 1.0, 0.0));
-    let out = split_faces(&s, &[top], &plane(Vec3::ZERO, Vec3::X)).unwrap();
+    let out = split(&s, &[top], &plane(Vec3::ZERO, Vec3::X));
     let same = face_at(&out, v3(1.0, 1.0, 0.0));
     assert_eq!(out.memo(same).id, s.memo(bottom).id);
     // The sides at y = 0 and y = 20 gain a corner; those at the ends are untouched.
@@ -509,14 +536,91 @@ fn sheets_that_cross_each_other_are_refused_as_one_tool() {
     };
     assert!(why.contains("not a sheet"), "{why}");
     // One after the other they give the four quarters.
-    let once = split_faces(&s, &[top], &first).unwrap();
+    let once = split(&s, &[top], &first);
     let names = &s.face(top).names;
     let halves: Vec<FaceId> = (once.face_ids())
         .filter(|&f| once.face(f).names == *names)
         .collect();
-    let out = split_faces(&once, &halves, &second).unwrap();
+    let out = split(&once, &halves, &second);
     assert!(check::check(&out).is_empty());
     let got = areas(&out, names);
     assert_eq!(got.len(), 4);
     got.iter().for_each(|&a| close(a, 200.0));
+}
+
+/// How many faces of the split body come from each face of `s`.
+fn pieces(s: &Brep, split: &SplitFaces) -> Vec<usize> {
+    let count = |f| split.sources.iter().filter(|&&g| g == f).count();
+    s.face_ids().map(count).collect()
+}
+
+#[test]
+fn sources_tell_pieces_of_faces_with_the_same_names_apart() {
+    // The top in three strips, 5, 15 and 20 wide, then two of them cut across: all share names.
+    let s = slab();
+    let top = face_at(&s, v3(1.0, 1.0, 10.0));
+    let mut tool = plane(v3(-15.0, 0.0, 0.0), Vec3::X);
+    tool.append(&plane(Vec3::ZERO, Vec3::X));
+    let once = split_faces(&s, &[top], &tool).unwrap();
+    let mut want = vec![1; 6];
+    want[top.index()] = 3;
+    assert_eq!(pieces(&s, &once), want);
+    let strip = |x: f64| face_at(&once.body, v3(x, 1.0, 10.0));
+    let (a, b, c) = (strip(-18.0), strip(-10.0), strip(10.0));
+    for f in [a, b, c] {
+        assert_eq!(once.sources[f.index()], top);
+    }
+    let across = plane(v3(0.0, 5.0, 0.0), Vec3::Y);
+    let twice = split_faces(&once.body, &[a, c], &across).unwrap();
+    for (x, width, from) in [(-18.0, 5.0, a), (10.0, 20.0, c)] {
+        for (y, depth) in [(1.0, 5.0), (9.0, 15.0)] {
+            let f = face_at(&twice.body, v3(x, y, 10.0));
+            assert_eq!(twice.sources[f.index()], from);
+            close(measure::face_area(&twice.body, f), width * depth);
+        }
+    }
+    assert_eq!(pieces(&once.body, &twice)[b.index()], 1);
+}
+
+#[test]
+fn a_listed_face_the_tool_misses_is_whole_and_once_in_the_sources() {
+    let s = slab();
+    let (top, end) = (
+        face_at(&s, v3(1.0, 1.0, 10.0)),
+        face_at(&s, v3(20.0, 5.0, 5.0)),
+    );
+    let out = split_faces(&s, &[end, top], &plane(Vec3::ZERO, Vec3::X)).unwrap();
+    let mut want = vec![1; 6];
+    want[top.index()] = 2;
+    assert_eq!(pieces(&s, &out), want);
+    let whole = face_at(&out.body, v3(20.0, 5.0, 5.0));
+    assert_eq!(out.sources[whole.index()], end);
+    close(measure::face_area(&out.body, whole), 200.0);
+}
+
+#[test]
+fn sources_run_through_several_solids_in_one_arena() {
+    // Three equal cubes along x, every face of one named as its fellow of the others: the first
+    // has no face listed, the second is cut, the third is listed and missed.
+    let mut s = Brep::new();
+    for x in [0.0, 20.0, 40.0] {
+        let frame = at(v3(x, 0.0, 0.0), Vec3::Z, Vec3::X);
+        s.append(&block(&frame, v3(10.0, 10.0, 10.0), "b").unwrap());
+    }
+    let tops = [5.0, 25.0, 45.0].map(|x| face_at(&s, v3(x, 1.0, 10.0)));
+    let tool = plane(v3(23.0, 0.0, 0.0), Vec3::X);
+    let out = split_faces(&s, &[tops[2], tops[1]], &tool).unwrap();
+    let mut want = vec![1; 18];
+    want[tops[1].index()] = 2;
+    assert_eq!(pieces(&s, &out), want);
+    for (x, from, area) in [
+        (5.0, tops[0], 100.0),
+        (21.0, tops[1], 30.0),
+        (25.0, tops[1], 70.0),
+        (45.0, tops[2], 100.0),
+    ] {
+        let f = face_at(&out.body, v3(x, 1.0, 10.0));
+        assert_eq!(out.sources[f.index()], from);
+        close(measure::face_area(&out.body, f), area);
+    }
 }

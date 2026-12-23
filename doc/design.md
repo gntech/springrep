@@ -706,8 +706,10 @@ The arrangement opens a closed face at its seams, so a cut across a seam gives r
 there though the tool does not. Regions either side of a stretch of seam the tool does not run along
 are one piece, and are merged as a boolean merges faces on one surface. A cut with one piece on both
 sides divides nothing. It is left out, the edges are joined again where only such cuts split them,
-and the face is split by the rest. Where no cut is left on any chosen face, the tool is refused as
-`Error::InvalidInput`.
+and the face is split by the rest. A chosen face with no cut left stays whole. Where that is every
+one of them, the tool is refused as `Error::InvalidInput`. `SplitFaces::sources` gives the input
+face of each face of the result, as `Imprinted::sources` does: the names can't, since all pieces of
+a face share them and other faces may too.
 
 ### Solids that are each other
 

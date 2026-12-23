@@ -37,7 +37,7 @@ mod unify;
 
 pub use imprint::{Contact, Glue, Imprinted, imprint};
 pub use plane::{half_space, split};
-pub use split_faces::split_faces;
+pub use split_faces::{SplitFaces, split_faces};
 pub use ssi::same_domain;
 pub use unify::unify;
 pub(crate) use unify::unify_in;

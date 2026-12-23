@@ -9,7 +9,8 @@ of symmetry or a loft over a spline with a corner in it. It was left out (#974).
 `boolean::split_faces` cuts chosen faces of a solid where a sheet or another
 solid meets them and leaves the solid whole, so a later operation can work on
 part of a face. Each piece keeps its face's names, and faces not listed are not
-cut (#665).
+cut. It returns `SplitFaces`: the solid, and the input face each of its faces
+comes from (#665).
 
 Tracing the intersection of a swept spline and a cylinder now keeps
 nearby branches separate where they run together in space but in
